@@ -1,20 +1,24 @@
 # Study data collection setup
 
-The study page sends one row-shaped event for each scored answer and each effort rating. It does not send names, email addresses, IP addresses, or consent-form answers. The shared study link asks Apps Script to allocate each browser a participant number for its counterbalance assignment. The number is kept in local storage so reloading the link in the same browser does not assign a second number.
+The study page sends one row for each scored answer and each effort rating. Participants receive a study label such as **Participant 001**; this is a pseudonymous ID, not a real name. No names, email addresses, IP addresses, or consent-form answers are sent to the Sheet. The shared study link asks Apps Script to allocate a participant number, and the browser reuses that assignment on reload.
 
-## Configure the Google Sheet receiver
+## Set up Google Sheets and Apps Script
 
-1. Create a Google Sheet for this study.
-2. From the Sheet, open **Extensions → Apps Script** and replace the starter code with [`backend/study/Code.gs`](../backend/study/Code.gs).
-3. In Apps Script, open **Project Settings → Script Properties** and add:
-   - `STUDY_SPREADSHEET_ID`: the ID between `/d/` and `/edit` in the Sheet URL.
-   - `STUDY_SHEET_NAME`: `Responses` (optional; this is the default).
-   - `STUDY_ASSIGNMENTS_SHEET_NAME`: `Assignments` (optional; this is the default).
-4. Deploy as a **Web app**, executing as your account and accessible to **Anyone** so participants do not need to sign in.
-5. Copy the deployed URL ending in `/exec`.
-6. Whenever `Code.gs` changes, update the existing deployment to the new script version.
+1. Create or open the private Google Sheet where study data should go. Copy its ID from the URL: the text between `/d/` and `/edit`.
+2. In that Sheet, open **Extensions → Apps Script**. Replace the editor contents with [`backend/study/Code.gs`](../backend/study/Code.gs), then save.
+3. In Apps Script, open **Project Settings → Script Properties → Add script property**. Add `STUDY_SPREADSHEET_ID` with the Sheet ID you copied. The tab names are optional: the script creates `Responses` and `Assignments` automatically. If you want different names, add `STUDY_SHEET_NAME` and/or `STUDY_ASSIGNMENTS_SHEET_NAME` with the desired tab names.
+4. Click **Deploy → New deployment**. Choose **Web app**, set **Execute as** to your account, and set access to **Anyone**. Deploy and approve Google’s authorization prompt.
+5. Copy the web app URL ending in `/exec`. This is the receiver URL; keep the Sheet itself private.
+6. In the frontend host’s project settings, add the build environment variable `VITE_STUDY_ENDPOINT` with that `/exec` URL. Redeploy the frontend after saving it. A local `.env.local` file only configures your computer.
+7. Whenever you edit `Code.gs`, use **Deploy → Manage deployments → Edit → New version → Deploy**. The existing `/exec` URL stays the same when updating that deployment.
 
-The web app creates an `Assignments` tab and allocates numbers under a lock, preventing two simultaneous first-time visits from getting the same number. The web app URL is public to anyone who receives it; it is an ingestion endpoint, not participant access control. Keep the Sheet private. The receiver validates event fields and ignores duplicate response event IDs.
+The script creates an `Assignments` tab the first time a participant opens the link, and creates the `Responses` tab on the first answer or effort submission. Assignments are made under a lock, so simultaneous visitors get different numbers. The `Assignments` tab includes the readable participant label and a browser assignment ID used to prevent duplicate allocations. The receiver validates event fields and ignores duplicate response IDs.
+
+The `Responses` tab uses readable headers such as **Participant number**, **Participant name**, **Repository size**, **Graph layout**, **Question type**, **Correct?**, **Time taken (seconds)**, and **Effort rating (1–7)**. Each question answer and effort rating is a separate row. If response data already exists from the previous script version, its columns stay in place, the old millisecond times are converted to seconds, and the participant name is added as a new final column.
+
+### Safe collection check
+
+Before recruiting, point Apps Script to a temporary test Sheet and use a test frontend deployment configured with that endpoint. Open `?study=1` to confirm an assignment appears in `Assignments`, then submit a practice run to confirm scored answers and effort ratings appear in `Responses`. Practice answers are not recorded. Once this works, configure the production Apps Script project with your real study Sheet ID and deploy its new version. This avoids test rows consuming participant numbers in the real study. Do not use the live participant link yourself for testing after recruitment starts.
 
 ## Configure the frontend
 
@@ -33,7 +37,7 @@ The browser uses a `no-cors` simple request because Apps Script does not provide
 
 ## Participant link
 
-Share the same public frontend URL with everyone, adding `?study=1` (for example, `https://your-site.example/?study=1`). Apps Script assigns a new participant number on the first visit. Reloading in the same browser reuses its assignment. The counterbalance repeats every 24 participants; numbers above 24 retain unique response IDs and reuse the corresponding layout/order. For manual allocation, `?study=1&p=N` still accepts a specific positive participant number. The study entry is not linked from the regular home page. Automatic assignment does not authenticate or restrict access.
+Share the same public frontend URL with everyone, adding `?study=1` (for example, `https://your-site.example/?study=1`). Apps Script assigns a new participant number on the first visit. The page displays a matching label such as **Participant 001**. Reloading in the same browser reuses its assignment. The counterbalance repeats every 24 participants; numbers above 24 retain unique response IDs and reuse the corresponding layout/order. For manual allocation, `?study=1&p=N` still accepts a specific positive participant number. The study entry is not linked from the regular home page. Automatic assignment does not authenticate or restrict access.
 
 ## Fixed study repositories
 

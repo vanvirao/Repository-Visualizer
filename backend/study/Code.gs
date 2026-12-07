@@ -1,25 +1,27 @@
-const RESPONSE_COLUMNS = [
-  "eventId",
-  "sessionId",
-  "participantNumber",
-  "assignmentCycle",
-  "eventType",
-  "studyVersion",
-  "createdAt",
-  "repository",
-  "repositoryCommit",
-  "repositoryTier",
-  "repositoryOrder",
-  "layout",
-  "taskNumber",
-  "taskId",
-  "taskKind",
-  "answer",
-  "correct",
-  "elapsedMs",
-  "timedOut",
-  "effortRating",
+const RESPONSE_FIELDS = [
+  ["Response ID", "eventId"],
+  ["Session ID", "sessionId"],
+  ["Participant number", "participantNumber"],
+  ["Counterbalance cycle", "assignmentCycle"],
+  ["Response type", "eventType"],
+  ["Study version", "studyVersion"],
+  ["Timestamp", "createdAt"],
+  ["Repository", "repository"],
+  ["Repository commit", "repositoryCommit"],
+  ["Repository size", "repositoryTier"],
+  ["Repository order", "repositoryOrder"],
+  ["Graph layout", "layout"],
+  ["Question number", "taskNumber"],
+  ["Question ID", "taskId"],
+  ["Question type", "taskKind"],
+  ["Answer", "answer"],
+  ["Correct?", "correct"],
+  ["Time taken (seconds)", "elapsedMs"],
+  ["Timed out?", "timedOut"],
+  ["Effort rating (1–7)", "effortRating"],
+  ["Participant name", "participantName"],
 ];
+const RESPONSE_COLUMNS = RESPONSE_FIELDS.map(([label]) => label);
 
 function doGet(event) {
   const parameters = event && event.parameter || {};
@@ -51,7 +53,7 @@ function allocateParticipant(parameters) {
       ensureAssignmentHeaders(sheet);
       const existing = findAssignment(sheet, allocationId);
       if (existing) {
-        result = { ok: true, participantNumber: existing };
+        result = { ok: true, participantNumber: existing, participantName: participantName(existing) };
       } else {
         const lastRow = sheet.getLastRow();
         const priorNumbers = lastRow > 1
@@ -60,9 +62,9 @@ function allocateParticipant(parameters) {
         const storedValue = Number(properties.getProperty("NEXT_PARTICIPANT_NUMBER") || 1);
         const storedNext = Number.isSafeInteger(storedValue) && storedValue > 0 ? storedValue : 1;
         const participantNumber = Math.max(1, storedNext, ...priorNumbers.map((number) => number + 1));
-        sheet.appendRow([allocationId, participantNumber, new Date().toISOString()]);
+        sheet.appendRow([allocationId, participantNumber, new Date().toISOString(), participantName(participantNumber)]);
         properties.setProperty("NEXT_PARTICIPANT_NUMBER", String(participantNumber + 1));
-        result = { ok: true, participantNumber: participantNumber };
+        result = { ok: true, participantNumber: participantNumber, participantName: participantName(participantNumber) };
       }
     } finally {
       lock.releaseLock();
@@ -94,7 +96,10 @@ function doPost(event) {
     try {
       ensureHeaders(sheet);
       if (hasEvent(sheet, record.eventId)) return jsonResponse({ ok: true, duplicate: true });
-      sheet.appendRow(RESPONSE_COLUMNS.map((column) => sheetValue(record[column])));
+      sheet.appendRow(RESPONSE_FIELDS.map(([, field]) => {
+        const value = field === "elapsedMs" ? Number(record[field]) / 1000 : record[field];
+        return sheetValue(value);
+      }));
     } finally {
       lock.releaseLock();
     }
@@ -111,6 +116,9 @@ function validateRecord(record) {
   if (!/^[A-Za-z0-9-]{1,80}$/.test(String(record.sessionId || ""))) throw new Error("Invalid sessionId.");
   if (!Number.isInteger(Number(record.participantNumber)) || Number(record.participantNumber) < 1) {
     throw new Error("Invalid participant number.");
+  }
+  if (String(record.participantName || "") !== participantName(Number(record.participantNumber))) {
+    throw new Error("Invalid participant name.");
   }
   if (!Number.isInteger(Number(record.assignmentCycle)) || Number(record.assignmentCycle) < 1 || Number(record.assignmentCycle) > 24) {
     throw new Error("Invalid assignment cycle.");
@@ -152,12 +160,32 @@ function ensureHeaders(sheet) {
     ? sheet.getRange(1, 1, 1, RESPONSE_COLUMNS.length).getValues()[0]
     : [];
   const matches = RESPONSE_COLUMNS.every((column, index) => current[index] === column);
+  if (!matches && current[17] === "elapsedMs" && sheet.getLastRow() > 1) {
+    const priorTimes = sheet.getRange(2, 18, sheet.getLastRow() - 1, 1).getValues();
+    priorTimes.forEach((row) => {
+      if (Number.isFinite(Number(row[0]))) row[0] = Number(row[0]) / 1000;
+    });
+    sheet.getRange(2, 18, priorTimes.length, 1).setValues(priorTimes);
+  }
   if (!matches) sheet.getRange(1, 1, 1, RESPONSE_COLUMNS.length).setValues([RESPONSE_COLUMNS]);
   sheet.setFrozenRows(1);
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    const participantNumbers = sheet.getRange(2, 3, lastRow - 1, 1).getValues();
+    const participantNames = sheet.getRange(2, RESPONSE_COLUMNS.length, lastRow - 1, 1).getValues();
+    let changed = false;
+    participantNames.forEach((row, index) => {
+      if (!row[0] && Number.isSafeInteger(Number(participantNumbers[index][0])) && Number(participantNumbers[index][0]) > 0) {
+        row[0] = participantName(Number(participantNumbers[index][0]));
+        changed = true;
+      }
+    });
+    if (changed) sheet.getRange(2, RESPONSE_COLUMNS.length, lastRow - 1, 1).setValues(participantNames);
+  }
 }
 
 function ensureAssignmentHeaders(sheet) {
-  const columns = ["allocationId", "participantNumber", "createdAt"];
+  const columns = ["Browser assignment ID", "Participant number", "Assigned at", "Participant name"];
   const current = sheet.getLastRow() > 0
     ? sheet.getRange(1, 1, 1, columns.length).getValues()[0]
     : [];
@@ -165,6 +193,23 @@ function ensureAssignmentHeaders(sheet) {
     sheet.getRange(1, 1, 1, columns.length).setValues([columns]);
   }
   sheet.setFrozenRows(1);
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    const numbers = sheet.getRange(2, 2, lastRow - 1, 1).getValues();
+    const names = sheet.getRange(2, 4, lastRow - 1, 1).getValues();
+    let changed = false;
+    names.forEach((row, index) => {
+      if (!row[0] && Number.isSafeInteger(Number(numbers[index][0])) && Number(numbers[index][0]) > 0) {
+        row[0] = participantName(Number(numbers[index][0]));
+        changed = true;
+      }
+    });
+    if (changed) sheet.getRange(2, 4, lastRow - 1, 1).setValues(names);
+  }
+}
+
+function participantName(number) {
+  return `Participant ${String(number).padStart(3, "0")}`;
 }
 
 function findAssignment(sheet, allocationId) {

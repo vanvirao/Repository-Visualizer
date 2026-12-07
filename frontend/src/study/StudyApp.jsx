@@ -238,6 +238,9 @@ export default function StudyApp({ participantValue }) {
     : participantAssignment.status === "ready"
       ? participantAssignment.participantNumber
       : null;
+  const participantName = participantNumber
+    ? `Participant ${String(participantNumber).padStart(3, "0")}`
+    : null;
   const [phase, setPhase] = useState("intro");
   const [consentCompleted, setConsentCompleted] = useState(false);
   const [practiceIndex, setPracticeIndex] = useState(0);
@@ -314,12 +317,13 @@ export default function StudyApp({ participantValue }) {
     eventId: createId(),
     sessionId: sessionId.current,
     participantNumber,
+    participantName,
     assignmentCycle: ((participantNumber - 1) % 24) + 1,
     eventType,
     studyVersion: "repository-layout-v1",
     createdAt: new Date().toISOString(),
     ...details,
-  }), [participantNumber]);
+  }), [participantName, participantNumber]);
 
   const advanceScoredQuestion = useCallback(() => {
     setSearchQuery("");
@@ -410,6 +414,7 @@ export default function StudyApp({ participantValue }) {
       <section className="study-intro">
         <p className="study-eyebrow">Repository Visualizer · Research session</p>
         <h1>Code comprehension study</h1>
+        <p className="study-lede">Your study ID: <strong>{participantName}</strong></p>
         <p className="study-lede">This session compares two graph layouts while you answer questions about repository imports.</p>
         {previewMode && <p className="study-preview-notice">Preview mode: responses stay in this browser session and are not sent to a Sheet.</p>}
         <ul className="study-instructions">
