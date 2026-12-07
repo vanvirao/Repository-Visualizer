@@ -9,7 +9,7 @@ import {
   PRACTICE_QUESTIONS,
   PRACTICE_REPOSITORY,
 } from "./studyDesign";
-import { studyCollectionConfigured, studyLinks, submitStudyRecord } from "./studyCollector";
+import { assignParticipant, studyCollectionConfigured, studyLinks, submitStudyRecord } from "./studyCollector";
 import "./study.css";
 
 const NO_FILTERS = new Set();
@@ -203,9 +203,41 @@ function EffortCard({ repositoryName, saving, onSubmit }) {
 }
 
 export default function StudyApp({ participantValue }) {
-  const participantNumber = parseParticipantNumber(participantValue);
+  const hasProvidedParticipant = participantValue !== null && participantValue !== undefined;
+  const manualParticipantNumber = parseParticipantNumber(participantValue);
   const previewMode = import.meta.env.DEV && !studyCollectionConfigured;
   const canRunInThisBuild = studyCollectionConfigured || import.meta.env.DEV;
+  const [allocationAttempt, setAllocationAttempt] = useState(0);
+  const [participantAssignment, setParticipantAssignment] = useState(() => {
+    if (hasProvidedParticipant) {
+      return manualParticipantNumber
+        ? { status: "ready", participantNumber: manualParticipantNumber }
+        : { status: "invalid" };
+    }
+    if (previewMode) return { status: "ready", participantNumber: 1 };
+    if (!studyCollectionConfigured) return { status: "missing" };
+    return { status: "loading" };
+  });
+
+  useEffect(() => {
+    if (hasProvidedParticipant || previewMode || !studyCollectionConfigured) return undefined;
+    let active = true;
+    setParticipantAssignment({ status: "loading" });
+    assignParticipant()
+      .then(({ participantNumber }) => {
+        if (active) setParticipantAssignment({ status: "ready", participantNumber });
+      })
+      .catch((error) => {
+        if (active) setParticipantAssignment({ status: "error", message: error.message });
+      });
+    return () => { active = false; };
+  }, [allocationAttempt, hasProvidedParticipant, previewMode]);
+
+  const participantNumber = hasProvidedParticipant
+    ? manualParticipantNumber
+    : participantAssignment.status === "ready"
+      ? participantAssignment.participantNumber
+      : null;
   const [phase, setPhase] = useState("intro");
   const [consentCompleted, setConsentCompleted] = useState(false);
   const [practiceIndex, setPracticeIndex] = useState(0);
@@ -342,15 +374,34 @@ export default function StudyApp({ participantValue }) {
     });
   }, [activeLayout, activeRepository, assignment.length, baseEvent, repositoryIndex, saveRecord]);
 
-  if (!participantNumber) {
-    return <StudyShell previewMode={previewMode}>
-      <section className="study-gate"><h1>Study link needs a participant number</h1><p>Use the private study link provided by the researcher. It should include <code>?study=1&amp;p=N</code>, where N is your assigned participant number.</p></section>
-    </StudyShell>;
-  }
-
   if (!canRunInThisBuild) {
     return <StudyShell previewMode={false}>
       <section className="study-gate"><h1>Study setup is incomplete</h1><p>Response collection has not been configured yet. The study is not accepting participants.</p></section>
+    </StudyShell>;
+  }
+
+  if (hasProvidedParticipant && !manualParticipantNumber) {
+    return <StudyShell previewMode={previewMode}>
+      <section className="study-gate"><h1>Invalid participant number</h1><p>The study link must use a positive whole number after <code>p=</code>.</p></section>
+    </StudyShell>;
+  }
+
+  if (!participantNumber) {
+    return <StudyShell previewMode={previewMode}>
+      <section className="study-gate">
+        {participantAssignment.status === "error" ? (
+          <>
+            <h1>Could not assign a study session</h1>
+            <p>{participantAssignment.message || "The assignment service could not be reached."} Please check your connection and retry.</p>
+            <button className="study-primary-button" type="button" onClick={() => setAllocationAttempt((attempt) => attempt + 1)}>Retry assignment</button>
+          </>
+        ) : (
+          <>
+            <h1>Preparing your study session</h1>
+            <p>Your participant number and layout order are being assigned. This usually takes a moment.</p>
+          </>
+        )}
+      </section>
     </StudyShell>;
   }
 

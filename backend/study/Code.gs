@@ -21,8 +21,58 @@ const RESPONSE_COLUMNS = [
   "effortRating",
 ];
 
-function doGet() {
+function doGet(event) {
+  const parameters = event && event.parameter || {};
+  if (parameters.action === "allocate") return allocateParticipant(parameters);
   return jsonResponse({ ok: true, service: "repository-visualizer-study" });
+}
+
+function allocateParticipant(parameters) {
+  const callback = String(parameters.callback || "");
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]{0,80}$/.test(callback)) {
+    return jsonResponse({ ok: false, error: "Invalid callback." });
+  }
+
+  let result;
+  try {
+    const allocationId = String(parameters.allocationId || "");
+    if (!/^[A-Za-z0-9-]{16,100}$/.test(allocationId)) throw new Error("Invalid allocation ID.");
+
+    const properties = PropertiesService.getScriptProperties();
+    const spreadsheetId = properties.getProperty("STUDY_SPREADSHEET_ID");
+    if (!spreadsheetId) throw new Error("Missing STUDY_SPREADSHEET_ID script property.");
+
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+      const sheetName = properties.getProperty("STUDY_ASSIGNMENTS_SHEET_NAME") || "Assignments";
+      const sheet = spreadsheet.getSheetByName(sheetName) || spreadsheet.insertSheet(sheetName);
+      ensureAssignmentHeaders(sheet);
+      const existing = findAssignment(sheet, allocationId);
+      if (existing) {
+        result = { ok: true, participantNumber: existing };
+      } else {
+        const lastRow = sheet.getLastRow();
+        const priorNumbers = lastRow > 1
+          ? sheet.getRange(2, 2, lastRow - 1, 1).getValues().flat().map(Number).filter(Number.isFinite)
+          : [];
+        const storedValue = Number(properties.getProperty("NEXT_PARTICIPANT_NUMBER") || 1);
+        const storedNext = Number.isSafeInteger(storedValue) && storedValue > 0 ? storedValue : 1;
+        const participantNumber = Math.max(1, storedNext, ...priorNumbers.map((number) => number + 1));
+        sheet.appendRow([allocationId, participantNumber, new Date().toISOString()]);
+        properties.setProperty("NEXT_PARTICIPANT_NUMBER", String(participantNumber + 1));
+        result = { ok: true, participantNumber: participantNumber };
+      }
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (error) {
+    result = { ok: false, error: String(error && error.message || error) };
+  }
+
+  return ContentService.createTextOutput(`${callback}(${JSON.stringify(result)});`)
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
 }
 
 function doPost(event) {
@@ -104,6 +154,29 @@ function ensureHeaders(sheet) {
   const matches = RESPONSE_COLUMNS.every((column, index) => current[index] === column);
   if (!matches) sheet.getRange(1, 1, 1, RESPONSE_COLUMNS.length).setValues([RESPONSE_COLUMNS]);
   sheet.setFrozenRows(1);
+}
+
+function ensureAssignmentHeaders(sheet) {
+  const columns = ["allocationId", "participantNumber", "createdAt"];
+  const current = sheet.getLastRow() > 0
+    ? sheet.getRange(1, 1, 1, columns.length).getValues()[0]
+    : [];
+  if (!columns.every((column, index) => current[index] === column)) {
+    sheet.getRange(1, 1, 1, columns.length).setValues([columns]);
+  }
+  sheet.setFrozenRows(1);
+}
+
+function findAssignment(sheet, allocationId) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+  const rows = sheet.getRange(2, 1, lastRow - 1, 2).getDisplayValues();
+  const match = rows.find((row) => row[0] === allocationId);
+  if (!match) return null;
+  const participantNumber = Number(match[1]);
+  return Number.isSafeInteger(participantNumber) && participantNumber > 0
+    ? participantNumber
+    : null;
 }
 
 function hasEvent(sheet, eventId) {
