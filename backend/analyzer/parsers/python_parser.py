@@ -26,8 +26,17 @@ def parse_python_file(file_path, relative_path):
                 imports.append(alias.name)
 
         elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                imports.append(node.module)
+            base = "." * node.level + (node.module or "")
+
+            for alias in node.names:
+                if alias.name == "*":
+                    imports.append(base)
+                elif not node.module:
+                    imports.append(base + alias.name)
+                else:
+                    # Try the imported symbol as a submodule first; the
+                    # resolver falls back to the containing module.
+                    imports.append(f"{base}.{alias.name}")
 
     return CodeFile(
         path=relative_path,

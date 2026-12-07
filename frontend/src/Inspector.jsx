@@ -39,10 +39,99 @@ function FileList({ title, ids, graph, onSelect, emptyText, theme }) {
   );
 }
 
+function SearchPanel({ graph, theme, query, onQueryChange, onSelect }) {
+  const matches = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    if (!term) return [];
+
+    return graph.nodes
+      .map((node) => {
+        if (node.path.toLocaleLowerCase().includes(term)) {
+          return { node, kind: "File", name: node.name };
+        }
+
+        const className = node.classes.find((name) =>
+          name.toLocaleLowerCase().includes(term)
+        );
+        if (className) return { node, kind: "Class", name: className };
+
+        const functionName = node.functions.find((name) =>
+          name.toLocaleLowerCase().includes(term)
+        );
+        if (functionName) return { node, kind: "Function", name: functionName };
+
+        return null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.node.path.localeCompare(b.node.path));
+  }, [graph, query]);
+
+  const shownMatches = matches.slice(0, 12);
+
+  return (
+    <div className="side-section search-section">
+      <label className="search-label" htmlFor="repository-search">
+        Search files and symbols
+      </label>
+      <input
+        id="repository-search"
+        className="search-input"
+        type="search"
+        value={query}
+        onChange={(event) => onQueryChange(event.target.value)}
+        placeholder="File, class, or function"
+        autoComplete="off"
+      />
+      {query.trim() && (
+        <div className="search-results" aria-live="polite">
+          {matches.length === 0 ? (
+            <p className="side-empty">No files or symbols match “{query.trim()}”.</p>
+          ) : (
+            <>
+              <p className="search-count">
+                {matches.length > shownMatches.length
+                  ? `Showing ${shownMatches.length} of ${matches.length} matches`
+                  : `${matches.length} ${matches.length === 1 ? "match" : "matches"}`}
+              </p>
+              {shownMatches.map(({ node, kind, name }) => {
+                const color = node.colors[theme];
+                return (
+                  <button
+                    className="file-row search-result"
+                    key={`${node.id}:${kind}:${name}`}
+                    onClick={() => onSelect(node.id)}
+                  >
+                    <i
+                      className="role-dot"
+                      style={{ background: color.fill, borderColor: color.border }}
+                    />
+                    <span className="file-row-text">
+                      <span className="file-row-name">{node.name}</span>
+                      <span className="file-row-dir">{kind}: {name} · {node.path}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------
 // Shown when nothing is selected
 // ------------------------------------------------------------
-export function Overview({ graph, onSelect, theme, isShown }) {
+export function Overview({
+  graph,
+  onSelect,
+  theme,
+  isShown,
+  searchQuery,
+  onSearchQueryChange,
+  onSearchSelect,
+}) {
   const mostImported = useMemo(
     () =>
       [...graph.nodes]
@@ -65,6 +154,13 @@ export function Overview({ graph, onSelect, theme, isShown }) {
 
   return (
     <aside className="sidebar">
+      <SearchPanel
+        graph={graph}
+        theme={theme}
+        query={searchQuery}
+        onQueryChange={onSearchQueryChange}
+        onSelect={onSearchSelect}
+      />
       <div className="side-section">
         <h3>Most imported files</h3>
         <p className="side-hint">
@@ -106,11 +202,27 @@ export function Overview({ graph, onSelect, theme, isShown }) {
 // ------------------------------------------------------------
 // Shown when a file is selected
 // ------------------------------------------------------------
-function Inspector({ node, graph, onSelect, onClose, theme }) {
+function Inspector({
+  node,
+  graph,
+  onSelect,
+  onClose,
+  theme,
+  searchQuery,
+  onSearchQueryChange,
+  onSearchSelect,
+}) {
   const color = node.colors[theme];
 
   return (
     <aside className="sidebar">
+      <SearchPanel
+        graph={graph}
+        theme={theme}
+        query={searchQuery}
+        onQueryChange={onSearchQueryChange}
+        onSelect={onSearchSelect}
+      />
       <div className="side-section inspector-head">
         <button className="back-button" onClick={onClose}>
           ← Overview

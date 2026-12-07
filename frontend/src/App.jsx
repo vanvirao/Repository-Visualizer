@@ -48,6 +48,7 @@ function App() {
   const [githubUrl, setGithubUrl] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const abortRef = useRef(null);
 
   // Light / dark workspace. The landing page is always light.
@@ -93,6 +94,7 @@ function App() {
     setIsAnalyzing(true);
     setAnalysis(null);
     setSelectedId(null);
+    setSearchQuery("");
     clearFilters();
 
     const controller = new AbortController();
@@ -136,6 +138,7 @@ function App() {
   const reset = () => {
     setAnalysis(null);
     setSelectedId(null);
+    setSearchQuery("");
     setError("");
     clearFilters();
   };
@@ -173,6 +176,12 @@ function App() {
     (node) => !hiddenGroups.has(node.group) && !hiddenLangs.has(node.language),
     [hiddenGroups, hiddenLangs]
   );
+
+  const selectSearchResult = (id) => {
+    setHiddenGroups(new Set());
+    setHiddenLangs(new Set());
+    setSelectedId(id);
+  };
 
   // --------------------------------------------------
   // Render
@@ -249,6 +258,9 @@ function App() {
               theme={theme}
               onSelect={setSelectedId}
               onClose={() => setSelectedId(null)}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              onSearchSelect={selectSearchResult}
             />
           ) : (
             <Overview
@@ -256,6 +268,9 @@ function App() {
               theme={theme}
               isShown={isShown}
               onSelect={setSelectedId}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              onSearchSelect={selectSearchResult}
             />
           )}
         </div>

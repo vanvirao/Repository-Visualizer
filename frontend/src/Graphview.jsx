@@ -115,6 +115,16 @@ function makeStylesheet(theme) {
       selector: "node.selected",
       style: { "border-width": 3, "border-color": t.selected },
     },
+    {
+      selector: "node.located",
+      style: {
+        "border-width": 3,
+        "border-color": t.selected,
+        "underlay-color": t.selected,
+        "underlay-opacity": 0.28,
+        "underlay-padding": 9,
+      },
+    },
     { selector: ".hidden", style: { display: "none" } },
   ];
 }
@@ -144,21 +154,21 @@ function wrapLabel(label) {
   return `${label.slice(0, best)}\n${label.slice(best)}`;
 }
 
-function layoutOptions(name) {
+function layoutOptions(name, deterministic = false) {
   if (name === "force") {
     return {
       name: "fcose",
       quality: "proof",
-      randomize: true,
+      randomize: !deterministic,
       animate: false,
       fit: true,
       padding: 48,
       packComponents: true,
-      nodeRepulsion: () => 16000,
-      nodeSeparation: 110,
+      nodeRepulsion: () => 20000,
+      nodeSeparation: 145,
       // Edges into hubs are stretched and loosened so the shared files
       // spread out around the graph instead of piling up in the middle.
-      idealEdgeLength: (edge) => (edge.hasClass("hubedge") ? 230 : 120),
+      idealEdgeLength: (edge) => (edge.hasClass("hubedge") ? 260 : 140),
       edgeElasticity: (edge) => (edge.hasClass("hubedge") ? 0.12 : 0.45),
       gravity: 0.2,
       numIter: 2500,
@@ -226,19 +236,28 @@ function GraphView({
   hiddenLangs,
   onHiddenGroupsChange,
   onHiddenLangsChange,
+  studyMode = false,
+  initialLayout,
+  focusNodeId,
+  onLayoutReady,
 }) {
   const containerRef = useRef(null);
   const cyRef = useRef(null);
   const onSelectRef = useRef(onSelect);
   const themeRef = useRef(theme);
+  const onLayoutReadyRef = useRef(onLayoutReady);
 
-  const [layoutName, setLayoutName] = useState("lr");
+  const [layoutName, setLayoutName] = useState(initialLayout || "lr");
   const [hoverId, setHoverId] = useState(null);
   const [openMenu, setOpenMenu] = useState(null); // "filter" | "download" | null
 
   useEffect(() => {
     onSelectRef.current = onSelect;
   }, [onSelect]);
+
+  useEffect(() => {
+    onLayoutReadyRef.current = onLayoutReady;
+  }, [onLayoutReady]);
 
   const options = useMemo(() => filterOptions(graph, theme), [graph, theme]);
   const hasSupport = options.groups.some(
@@ -274,7 +293,7 @@ function GraphView({
   useEffect(() => {
     const startTheme = themeRef.current;
 
-    const nodeEls = graph.connected.map((n) => {
+    const nodeEls = graph.connected.map((n, index) => {
       const importers = n.usedBy.length;
       const fs = 11 + Math.min(importers, 6) * 0.6;
       const h1 = 26 + Math.min(importers, 8) * 2;
@@ -283,7 +302,7 @@ function GraphView({
       const wrapped = wrapLabel(n.label);
       const longest = Math.max(...wrapped.split("\n").map((s) => s.length));
 
-      return {
+      const element = {
         group: "nodes",
         data: {
           id: n.id,
@@ -307,6 +326,19 @@ function GraphView({
         },
         classes: n.group === "tests" || n.group === "examples" ? "support" : "",
       };
+
+      // A stable spiral gives the force solver the same starting positions
+      // for every participant when the study layout is locked.
+      if (studyMode) {
+        const angle = index * 2.399963229728653;
+        const radius = 34 * Math.sqrt(index + 1);
+        element.position = {
+          x: Math.cos(angle) * radius,
+          y: Math.sin(angle) * radius,
+        };
+      }
+
+      return element;
     });
 
     const supportIds = new Set(
@@ -338,18 +370,22 @@ function GraphView({
       boxSelectionEnabled: false,
     });
 
-    cy.on("tap", "node", (event) => onSelectRef.current(event.target.id()));
-    cy.on("tap", (event) => {
-      if (event.target === cy) onSelectRef.current(null);
-    });
-    cy.on("mouseover", "node", (event) => {
-      containerRef.current.style.cursor = "pointer";
-      setHoverId(event.target.id());
-    });
-    cy.on("mouseout", "node", () => {
-      containerRef.current.style.cursor = "default";
-      setHoverId(null);
-    });
+    if (studyMode) {
+      cy.nodes().ungrabify();
+    } else {
+      cy.on("tap", "node", (event) => onSelectRef.current(event.target.id()));
+      cy.on("tap", (event) => {
+        if (event.target === cy) onSelectRef.current(null);
+      });
+      cy.on("mouseover", "node", (event) => {
+        containerRef.current.style.cursor = "pointer";
+        setHoverId(event.target.id());
+      });
+      cy.on("mouseout", "node", () => {
+        containerRef.current.style.cursor = "default";
+        setHoverId(null);
+      });
+    }
 
     cyRef.current = cy;
 
@@ -362,7 +398,7 @@ function GraphView({
       cy.destroy();
       cyRef.current = null;
     };
-  }, [graph]);
+  }, [graph, studyMode]);
 
   // ------------------------------------------------------------
   // Theme: swap the canvas colors without touching the layout
@@ -410,12 +446,16 @@ function GraphView({
     if (nodes.empty()) return;
 
     const eles = nodes.union(nodes.edgesWith(nodes));
-    eles.layout(layoutOptions(layoutName)).run();
+    const layout = eles.layout(layoutOptions(layoutName, studyMode));
+    if (onLayoutReadyRef.current) {
+      layout.one("layoutstop", () => onLayoutReadyRef.current?.());
+    }
+    layout.run();
 
     // A top-down graph with one very wide row would shrink until labels
     // vanish. Start at a readable zoom on the entry points instead; the
     // Fit button still shows the whole thing.
-    if (layoutName === "tb" && cy.zoom() < 0.7) {
+    if (!studyMode && layoutName === "tb" && cy.zoom() < 0.7) {
       const box = nodes.boundingBox();
       cy.zoom(0.7);
       cy.pan({
@@ -423,7 +463,7 @@ function GraphView({
         y: 56 - box.y1 * 0.7,
       });
     }
-  }, [graph, layoutName, hiddenGroups, hiddenLangs]);
+  }, [graph, layoutName, hiddenGroups, hiddenLangs, studyMode]);
 
   // ------------------------------------------------------------
   // Highlight. Hovering previews a file, selecting pins it.
@@ -434,12 +474,12 @@ function GraphView({
 
     cy.elements().removeClass(FOCUS_CLASSES);
 
-    if (selectedId) {
+    if (!studyMode && selectedId) {
       const picked = cy.getElementById(selectedId);
       if (picked.nonempty()) picked.addClass("selected");
     }
 
-    const focusId = hoverId || selectedId;
+    const focusId = studyMode ? null : hoverId || selectedId;
     const focused = focusId ? cy.getElementById(focusId) : null;
 
     if (focused && focused.nonempty() && !focused.hasClass("hidden")) {
@@ -449,11 +489,28 @@ function GraphView({
       focused.outgoers("edge").addClass("out");
       focused.incomers("edge").addClass("in");
     }
-  }, [selectedId, hoverId]);
+  }, [selectedId, hoverId, studyMode]);
 
   useEffect(() => {
     paint();
   }, [paint, graph, layoutName, hiddenGroups, hiddenLangs, theme]);
+
+  // Study search locates a single file without revealing its connections.
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!studyMode || !cy) return;
+
+    cy.nodes().removeClass("located");
+    if (!focusNodeId) return;
+    const node = cy.getElementById(focusNodeId);
+    if (node.empty() || node.hasClass("hidden")) return;
+
+    node.addClass("located");
+    cy.animate(
+      { center: { eles: node }, zoom: Math.max(cy.zoom(), 0.85) },
+      { duration: 220 }
+    );
+  }, [studyMode, focusNodeId, graph, layoutName]);
 
   // ------------------------------------------------------------
   // Bring a newly selected file into view (e.g. picked in the sidebar).
@@ -598,7 +655,11 @@ function GraphView({
   return (
     <section className="graph-section">
       <div className="graph-toolbar">
-        <div className="toolbar-group">
+        {studyMode ? (
+          <div className="toolbar-group study-layout-label">
+            {layoutName === "tb" ? "Hierarchical · top-down" : "Force-directed"}
+          </div>
+        ) : <div className="toolbar-group">
           <button
             className={`tool-button ${layoutName === "tb" ? "active" : ""}`}
             onClick={() => setLayoutName("tb")}
@@ -619,10 +680,10 @@ function GraphView({
           >
             Force-directed
           </button>
-        </div>
+        </div>}
 
         <div className="toolbar-group">
-          {hasSupport && (
+          {!studyMode && hasSupport && (
             <button
               className={`tool-button toggle ${supportShown ? "active" : ""}`}
               onClick={toggleSupport}
@@ -632,28 +693,28 @@ function GraphView({
               Tests &amp; examples
             </button>
           )}
-          <button
+          {!studyMode && <button
             className={`tool-button menu-trigger ${activeFilters ? "active" : ""}`}
             onClick={() => setOpenMenu(openMenu === "filter" ? null : "filter")}
             aria-expanded={openMenu === "filter"}
           >
             Filter{activeFilters ? ` · ${activeFilters}` : ""} ▾
-          </button>
-          <button
+          </button>}
+          {!studyMode && <button
             className="tool-button menu-trigger"
             onClick={() => setOpenMenu(openMenu === "download" ? null : "download")}
             aria-expanded={openMenu === "download"}
           >
             Download ▾
-          </button>
-          <button
+          </button>}
+          {!studyMode && <button
             className="tool-button icon-button"
             onClick={onToggleTheme}
             aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
             {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-          </button>
+          </button>}
           <button className="tool-button" onClick={() => zoomBy(1.25)}>
             +
           </button>
@@ -666,7 +727,7 @@ function GraphView({
         </div>
       </div>
 
-      {openMenu === "filter" && (
+      {!studyMode && openMenu === "filter" && (
         <div className="menu-panel" role="dialog" aria-label="Filter files">
           <div className="menu-title">Folders</div>
           {options.groups.map((group) => (
@@ -705,7 +766,7 @@ function GraphView({
         </div>
       )}
 
-      {openMenu === "download" && (
+      {!studyMode && openMenu === "download" && (
         <div className="menu-panel menu-panel-narrow" role="menu" aria-label="Download">
           <div className="menu-title">Current view: {LAYOUT_FILE_LABEL[layoutName]}</div>
           <button className="menu-item" role="menuitem" onClick={() => download("png")}>
@@ -726,7 +787,7 @@ function GraphView({
       <div className="graph-canvas">
         <div ref={containerRef} className="graph-container" />
 
-        {!noConnections && (
+        {!studyMode && !noConnections && (
           <div className="graph-legend">
             <div className="legend-roles">
               {legend.slice(0, 10).map((group) => (
@@ -742,8 +803,9 @@ function GraphView({
               ))}
             </div>
             <div className="legend-note">
-              Colored by folder · arrows point to the imported file · larger =
-              imported by more files · hover a file to see its connections
+              {studyMode
+                ? "Arrows point to imported files · use the file locator to find a name"
+                : "Colored by folder · arrows point to the imported file · larger = imported by more files · hover a file to see its connections"}
             </div>
           </div>
         )}
