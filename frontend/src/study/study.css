@@ -222,6 +222,14 @@
   padding: 48px 0 64px;
 }
 
+.study-app:has(.study-consent-form) { height: auto; min-height: 100vh; overflow: visible; }
+.study-consent-form { width: min(760px, calc(100% - 36px)); }
+.study-consent-sections { display: grid; gap: 6px; margin: 22px 0; }
+.study-consent-sections section { padding: 13px 15px; border: 1px solid var(--d-line); background: var(--d-panel); }
+.study-consent-sections h2 { margin: 0 0 7px; font-size: 14px; font-weight: 600; }
+.study-consent-sections p { margin: 6px 0; color: var(--d-muted); font-size: 12px; line-height: 1.6; }
+.study-consent-sections strong { color: var(--d-ink); }
+
 .study-intro h1 { margin: 9px 0 12px; font-size: clamp(27px, 4vw, 40px); font-weight: 500; letter-spacing: -0.035em; }
 .study-lede { max-width: 530px; color: var(--d-muted); font-size: 15px; line-height: 1.6; }
 .study-preview-notice,

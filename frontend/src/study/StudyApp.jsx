@@ -20,7 +20,10 @@ import {
   saveStudySession,
   saveStudyTaskProgress,
   studyProgressStorageAvailable,
+  loadStudyConsent,
+  saveStudyConsent,
 } from "./studySessionStore";
+import { consentDetails, consentDetailsComplete, STUDY_CONSENT_VERSION } from "./studyConsent";
 import "./study.css";
 
 const NO_FILTERS = new Set();
@@ -305,14 +308,42 @@ function EffortCard({ repositoryName, progressKey, saving, onSubmit }) {
   );
 }
 
+function ConsentForm({ details, previewMode, error, onAccept }) {
+  const [agreed, setAgreed] = useState(false);
+  return (
+    <section className="study-intro study-consent-form">
+      <p className="study-eyebrow">Repository Visualizer · Participant information</p>
+      <h1>Consent to take part in the study</h1>
+      <p className="study-lede">Please read this information before deciding whether to participate.</p>
+      {previewMode && <p className="study-preview-notice">Local preview. The researcher details below must be completed before the live study can accept participants.</p>}
+      <div className="study-consent-sections">
+        <section><h2>Purpose</h2><p>This study examines whether repository size affects how easy it is to understand code dependencies using force-directed and hierarchical top-down graph layouts.</p></section>
+        <section><h2>What you will do</h2><p>You will answer two unscored practice questions, then answer 18 questions across six fixed repositories: two small, two medium, and two large. Each repository appears in one layout. Your participant number determines the repository order and layout assignment under a counterbalancing schedule that repeats every 24 assignments. After each repository, you will rate the mental effort required on a 1–7 scale.</p><p>Questions ask about direct imports, a shortest import path, and the file imported by the most other files. You may use the study’s file-name search. Each question has a 120-second limit. The study records answers, correctness, time, timeouts, layout, repository size, tab visibility changes, inactive time, and effort ratings. Sessions with more than three timeouts are flagged and excluded from the primary analysis.</p></section>
+        <section><h2>Time and possible discomfort</h2><p>The session may take about 20–45 minutes. The question timers allow up to 40 minutes across practice and scored questions, with additional time for graph loading and effort ratings. Looking at graphs and answering timed questions may cause mild eye strain, fatigue, or frustration. You may take a break or stop at any time.</p></section>
+        <section><h2>Voluntary participation and stopping</h2><p>Taking part is your choice. You may stop before finishing. Incomplete sessions will not be included in the primary analysis. Responses already sent may remain in the study records; contact the researcher below with your participant ID to ask about withdrawal or deletion, subject to the stated research and institutional requirements.</p></section>
+        <section><h2>Privacy and data</h2><p>The study uses a label such as Participant 001 rather than asking for your name or email in the study task. Your answers and study measures are stored in a restricted Google Sheet. A separate form may ask for background information or comments. The study page also saves progress in this browser so you can resume; please use your own browser profile and do not share your participant link. Tab changes are detected and recorded when the browser reports them; the site cannot prevent you from switching tabs.</p><p>Data retention: <strong>{details.retention || "Researcher must specify before launch"}</strong></p></section>
+        <section><h2>Benefits and compensation</h2><p>No direct personal benefit is expected. Compensation: <strong>{details.compensation || "Researcher must specify before launch"}</strong></p></section>
+        <section><h2>Research contacts and review</h2><p>Researcher: <strong>{details.researcher || "Researcher must specify before launch"}</strong></p><p>Institution: <strong>{details.institution || "Researcher must specify before launch"}</strong></p><p>Eligibility: <strong>{details.eligibility || "Researcher must specify before launch"}</strong></p><p>Questions or withdrawal requests: <strong>{details.contact || "Researcher must specify before launch"}</strong></p><p>Ethics review information: <strong>{details.ethics || "Researcher must specify before launch"}</strong></p></section>
+      </div>
+      {error && <div className="study-save-error" role="alert">{error}</div>}
+      <label className="study-consent-check"><input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />I have read this information, meet the eligibility requirements above, and voluntarily agree to participate.</label>
+      <button className="study-primary-button" type="button" disabled={!agreed} onClick={onAccept}>I agree and continue</button>
+    </section>
+  );
+}
+
 export default function StudyApp({ participantValue }) {
   const hasProvidedParticipant = participantValue !== null && participantValue !== undefined;
   const [progressStorageAvailable] = useState(studyProgressStorageAvailable);
+  const [consentReceipt, setConsentReceipt] = useState(loadStudyConsent);
+  const consentAccepted = consentReceipt?.version === STUDY_CONSENT_VERSION;
+  const consentReady = consentDetailsComplete && import.meta.env.VITE_STUDY_CONSENT_FINALIZED === "true";
   const manualParticipantNumber = parseParticipantNumber(participantValue);
   const previewMode = import.meta.env.DEV && !studyCollectionConfigured;
   const canRunInThisBuild = studyCollectionConfigured || import.meta.env.DEV;
   const [allocationAttempt, setAllocationAttempt] = useState(0);
   const [participantAssignment, setParticipantAssignment] = useState(() => {
+    if (!consentAccepted) return { status: "waiting-consent" };
     if (hasProvidedParticipant) {
       return manualParticipantNumber
         ? { status: "ready", participantNumber: manualParticipantNumber }
@@ -324,7 +355,7 @@ export default function StudyApp({ participantValue }) {
   });
 
   useEffect(() => {
-    if (hasProvidedParticipant || previewMode || !studyCollectionConfigured || !progressStorageAvailable) return undefined;
+    if (!consentAccepted || (!previewMode && !consentReady) || hasProvidedParticipant || previewMode || !studyCollectionConfigured || !progressStorageAvailable) return undefined;
     let active = true;
     setParticipantAssignment({ status: "loading" });
     assignParticipant()
@@ -335,7 +366,7 @@ export default function StudyApp({ participantValue }) {
         if (active) setParticipantAssignment({ status: "error", message: error.message });
       });
     return () => { active = false; };
-  }, [allocationAttempt, hasProvidedParticipant, previewMode, progressStorageAvailable]);
+  }, [allocationAttempt, consentAccepted, consentReady, hasProvidedParticipant, previewMode, progressStorageAvailable]);
 
   const participantNumber = hasProvidedParticipant
     ? manualParticipantNumber
@@ -348,7 +379,6 @@ export default function StudyApp({ participantValue }) {
   const [sessionReadyFor, setSessionReadyFor] = useState(null);
   const [sessionId, setSessionId] = useState(null);
   const [phase, setPhase] = useState("intro");
-  const [consentCompleted, setConsentCompleted] = useState(false);
   const [practiceIndex, setPracticeIndex] = useState(0);
   const [repositoryIndex, setRepositoryIndex] = useState(0);
   const [questionIndex, setQuestionIndex] = useState(0);
@@ -365,6 +395,20 @@ export default function StudyApp({ participantValue }) {
   const afterSaveRef = useRef(null);
   const localPreviewRecords = useRef([]);
 
+  const acceptStudyConsent = useCallback(() => {
+    const receipt = { version: STUDY_CONSENT_VERSION, acceptedAt: new Date().toISOString() };
+    if (!saveStudyConsent(receipt)) {
+      setSaveError("We could not save your consent in this browser. Enable site storage and try again.");
+      return;
+    }
+    setSaveError("");
+    setConsentReceipt(receipt);
+    if (previewMode) setParticipantAssignment({ status: "ready", participantNumber: 1 });
+    else if (hasProvidedParticipant && manualParticipantNumber) {
+      setParticipantAssignment({ status: "ready", participantNumber: manualParticipantNumber });
+    }
+  }, [hasProvidedParticipant, manualParticipantNumber, previewMode]);
+
   useEffect(() => {
     if (!participantNumber) return;
     const saved = loadStudySession(participantNumber);
@@ -372,7 +416,6 @@ export default function StudyApp({ participantValue }) {
     const validPhases = ["intro", "practice", "question", "effort", "complete"];
     setSessionId(typeof saved?.sessionId === "string" ? saved.sessionId : createId());
     setPhase(validPhases.includes(saved?.phase) ? saved.phase : "intro");
-    setConsentCompleted(Boolean(saved?.consentCompleted));
     setPracticeIndex(Number.isInteger(saved?.practiceIndex) ? Math.min(1, Math.max(0, saved.practiceIndex)) : 0);
     setRepositoryIndex(Number.isInteger(saved?.repositoryIndex) ? Math.min(5, Math.max(0, saved.repositoryIndex)) : 0);
     setQuestionIndex(Number.isInteger(saved?.questionIndex) ? Math.min(2, Math.max(0, saved.questionIndex)) : 0);
@@ -392,7 +435,6 @@ export default function StudyApp({ participantValue }) {
     saveStudySession(participantNumber, {
       sessionId,
       phase,
-      consentCompleted,
       practiceIndex,
       repositoryIndex,
       questionIndex,
@@ -400,7 +442,7 @@ export default function StudyApp({ participantValue }) {
       tabSwitchCount,
       hiddenDurationMs,
     });
-  }, [participantNumber, sessionReadyFor, sessionId, phase, consentCompleted, practiceIndex, repositoryIndex, questionIndex, timeoutCount, tabSwitchCount, hiddenDurationMs]);
+  }, [participantNumber, sessionReadyFor, sessionId, phase, practiceIndex, repositoryIndex, questionIndex, timeoutCount, tabSwitchCount, hiddenDurationMs]);
   const assignment = useMemo(
     () => participantNumber ? assignRepositories(repositories, participantNumber) : [],
     [participantNumber]
@@ -545,9 +587,12 @@ export default function StudyApp({ participantValue }) {
   }, [sessionReadyFor, participantNumber, pendingRecord, pendingAction, advanceScoredQuestion, advanceAfterEffort]);
 
   const startStudySession = useCallback(async () => {
-    const record = baseEvent("session-start");
+    const record = baseEvent("session-start", {
+      consentVersion: consentReceipt?.version || "",
+      consentConfirmedAt: consentReceipt?.acceptedAt || "",
+    });
     await saveRecord(record, () => setPhase("practice"), "start");
-  }, [baseEvent, saveRecord]);
+  }, [baseEvent, consentReceipt, saveRecord]);
 
   const handleScoredAnswer = useCallback(async ({ answer, elapsedMs, timedOut, tabSwitchCount: taskTabSwitches, hiddenDurationMs: taskHiddenMs }) => {
     const task = currentQuestion;
@@ -597,9 +642,26 @@ export default function StudyApp({ participantValue }) {
     </StudyShell>;
   }
 
+  if (!previewMode && !consentReady) {
+    return <StudyShell previewMode={false}>
+      <section className="study-gate"><h1>Consent information is not ready</h1><p>The researcher must complete the consent details and set VITE_STUDY_CONSENT_FINALIZED=true before participants can be assigned an ID.</p></section>
+    </StudyShell>;
+  }
+
   if (hasProvidedParticipant && !manualParticipantNumber) {
     return <StudyShell previewMode={previewMode}>
       <section className="study-gate"><h1>Invalid participant number</h1><p>The study link must use a positive whole number after <code>p=</code>.</p></section>
+    </StudyShell>;
+  }
+
+  if (!consentAccepted) {
+    return <StudyShell previewMode={previewMode}>
+      <ConsentForm
+        details={consentDetails}
+        previewMode={previewMode}
+        error={saveError}
+        onAccept={acceptStudyConsent}
+      />
     </StudyShell>;
   }
 
@@ -645,17 +707,8 @@ export default function StudyApp({ participantValue }) {
           <li>Use the filename locator when needed. Hover highlighting and layout changes are disabled.</li>
           <li>Keep this tab visible while answering. Tab switches are recorded and the 120-second timer continues.</li>
         </ul>
-        {previewMode ? (
-          <p className="study-form-missing">Local preview only: the consent step is not collected here. Do not use this preview with participants.</p>
-        ) : (
-          <>
-            {studyLinks.consent ? (
-              <a className="study-form-link" href={studyLinks.consent} target="_blank" rel="noreferrer">Open the consent form</a>
-            ) : <p className="study-form-missing">The researcher will provide the separate consent form link before recruitment.</p>}
-            <label className="study-consent-check"><input type="checkbox" checked={consentCompleted} onChange={(event) => setConsentCompleted(event.target.checked)} />I have completed the separate consent form.</label>
-          </>
-        )}
-        <button className="study-primary-button" type="button" disabled={(!previewMode && !consentCompleted) || saving || Boolean(pendingRecord)} onClick={() => void startStudySession()}>
+        {previewMode && <p className="study-preview-notice">Preview mode: participant assignment is simulated and nothing is sent to the Sheet.</p>}
+        <button className="study-primary-button" type="button" disabled={saving || Boolean(pendingRecord)} onClick={() => void startStudySession()}>
           {saving ? "Starting session…" : previewMode ? "Start practice preview" : "Start practice"}
         </button>
       </section>

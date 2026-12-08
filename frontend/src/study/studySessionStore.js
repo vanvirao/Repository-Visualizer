@@ -1,6 +1,7 @@
 const SESSION_PREFIX = "repository-visualizer-study-session-v1:";
 const PENDING_PREFIX = "repository-visualizer-study-pending-v1:";
 const TASK_PREFIX = "repository-visualizer-study-task-v1:";
+const CONSENT_KEY = "repository-visualizer-study-consent-v1";
 
 function readJson(key) {
   try {
@@ -28,6 +29,14 @@ export function studyProgressStorageAvailable() {
   } catch {
     return false;
   }
+}
+
+export function loadStudyConsent() {
+  return readJson(CONSENT_KEY);
+}
+
+export function saveStudyConsent(receipt) {
+  return writeJson(CONSENT_KEY, receipt);
 }
 
 export function loadStudySession(participantNumber) {

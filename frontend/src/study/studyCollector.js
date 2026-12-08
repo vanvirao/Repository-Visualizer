@@ -97,7 +97,6 @@ export async function submitStudyRecord(record) {
 }
 
 export const studyLinks = {
-  consent: import.meta.env.VITE_STUDY_CONSENT_URL?.trim() || "",
   background: import.meta.env.VITE_STUDY_BACKGROUND_URL?.trim() || "",
   comments: import.meta.env.VITE_STUDY_COMMENTS_URL?.trim() || "",
 };

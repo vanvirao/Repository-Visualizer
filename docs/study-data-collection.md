@@ -1,6 +1,6 @@
 # Study data collection setup
 
-The study page sends one row for each scored answer and each effort rating. Participants receive a study label such as **Participant 001**; this is a pseudonymous ID, not a real name. No names, email addresses, or consent-form answers are sent to the Sheet. The shared study link asks Apps Script to allocate a participant number, and the browser reuses that assignment on reload.
+The study page sends one row for each scored answer and each effort rating. Participants receive a study label such as **Participant 001**; this is a pseudonymous ID, not a real name. No names, email addresses, or consent-form answers are sent to the Sheet. A participant must first read and accept the in-site consent form. Only then does the browser request an ID from Apps Script. The participant must then select **Start practice** to create a consented session-start row. The browser reuses that assignment on reload.
 
 ## Set up Google Sheets and Apps Script
 
@@ -11,15 +11,28 @@ The study page sends one row for each scored answer and each effort rating. Part
 5. Copy the web app URL ending in `/exec`. Keep the Sheet itself private.
 6. In the deployed backend service settings, set `STUDY_APPS_SCRIPT_URL` to that `/exec` URL. Set `ALLOWED_ORIGINS` to the exact public frontend origin, without a trailing slash (for example, `https://your-site.example`). Redeploy the backend.
 7. In the frontend host’s project settings, set `VITE_STUDY_ENDPOINT` to the Apps Script `/exec` URL and `VITE_STUDY_RECORD_ENDPOINT` to the backend URL ending in `/study/record`. Redeploy the frontend after saving both values. A local `.env.local` file only configures your computer.
-8. Whenever you edit `Code.gs`, use **Deploy → Manage deployments → Edit → New version → Deploy**. The existing `/exec` URL stays the same when updating that deployment.
+8. Set the consent environment values described below on the frontend host. Set `VITE_STUDY_CONSENT_FINALIZED=true` only after the study supervisor/relevant institution has reviewed the wording and details. Redeploy the frontend.
+9. Whenever you edit `Code.gs`, use **Deploy → Manage deployments → Edit → New version → Deploy**. The existing `/exec` URL stays the same when updating that deployment.
 
-The script creates an `Assignments` tab the first time a participant opens the link, and creates the `Responses` tab when the participant starts the session. Assignments are made under a lock, so simultaneous visitors get different numbers. The `Assignments` tab includes the readable participant label and a browser assignment ID used to prevent duplicate allocations. The frontend writes through the project API, which waits for the Apps Script response and only advances after receiving a successful acknowledgement. A retry reuses the same response ID, so Apps Script can ignore duplicate writes. Before accepting a completion record, Apps Script checks that the Sheet already contains all 18 distinct scored question numbers and six effort ratings for that session.
+The script creates an `Assignments` tab after the participant accepts consent, and creates the `Responses` tab when the participant starts the session. Assignments are made under a lock, so simultaneous visitors get different numbers. The `Assignments` tab includes the readable participant label and a browser assignment ID used to prevent duplicate allocations. The frontend writes through the project API, which waits for the Apps Script response and only advances after receiving a successful acknowledgement. A retry reuses the same response ID, so Apps Script can ignore duplicate writes. Before accepting a completion record, Apps Script checks that the Sheet already contains all 18 distinct scored question numbers and six effort ratings for that session.
 
-The `Responses` tab uses readable headers such as **Participant number**, **Participant name**, **Repository size**, **Graph layout**, **Question type**, **Correct?**, **Time taken (seconds)**, **Effort rating (1–7)**, **Tab switches**, and **Hidden time (seconds)**. A `session-start` row records a consented start; each question answer/timeout and effort rating is a separate row; and a final `session-complete` row records the timeout count, the four-timeout review flag, total tab switches, and total hidden time. A complete session has 26 rows including the two session marker rows. If response data already exists from the previous script version, its columns stay in place and the new fields are added at the end.
+The `Responses` tab uses readable headers such as **Participant number**, **Participant name**, **Repository size**, **Graph layout**, **Question type**, **Correct?**, **Time taken (seconds)**, **Effort rating (1–7)**, **Tab switches**, and **Hidden time (seconds)**. A `session-start` row records the consent version and confirmation timestamp; each question answer/timeout and effort rating is a separate row; and a final `session-complete` row records the timeout count, the four-timeout review flag, total tab switches, and total hidden time. A complete session has 26 rows including the two session marker rows. If response data already exists from the previous script version, its columns stay in place and the new fields are added at the end.
+
+## Consent details
+
+The study consent form is displayed inside the study link before participant assignment. Fill these frontend environment variables with the final, approved study details: `VITE_STUDY_RESEARCHER_NAME`, `VITE_STUDY_INSTITUTION`, `VITE_STUDY_CONTACT_EMAIL`, `VITE_STUDY_ELIGIBILITY`, `VITE_STUDY_DATA_RETENTION`, `VITE_STUDY_COMPENSATION`, and `VITE_STUDY_ETHICS_INFO`. Then set `VITE_STUDY_CONSENT_FINALIZED=true` and redeploy the frontend. The production study remains gated until all details are present and finalized. Keep this value false while details are placeholders. Check local institutional/supervisor requirements before recruiting; do not treat the included general wording as a substitute for required review.
+
+The consent explains the purpose, six-repository procedure, 18 scored questions and two practice questions, time cap, effort ratings, recorded measures including tab visibility, approximate duration, potential fatigue, voluntary withdrawal, pseudonymous storage, retention, benefits/compensation, eligibility, researcher contact, and ethics review status. The browser stores the consent version and timestamp locally. The subsequent `session-start` row records that version and timestamp. No participant number is allocated before the agree action. A participant can still stop after accepting consent and receiving an ID but before starting the practice; this leaves an assignment entry but no session-start response row.
+
+## Results template
+
+After deploying the updated `Code.gs`, reopen the Google Sheet and choose **Study analysis → Refresh analysis summary**. The script creates or refreshes `Analysis Summary`, `Participant Results`, `Question Type Results`, and `Analysis Guide` tabs. Refresh again after new responses arrive or after correcting source rows.
+
+The primary summary uses the earliest completed session per participant, requires all 18 distinct question numbers and six ratings, and excludes sessions with more than three timeouts. Timeouts count as incorrect and 120 seconds. The results show mean participant accuracy with a reproducible participant-level bootstrap 95% interval, median question time and quartiles, timeout rate, effort median and quartiles, and paired top-down-minus-force differences by repository size. `Question Type Results` breaks accuracy, time, and timeouts down by question type. The session checks show incomplete sessions, high-timeout sessions and repeat completed sessions. The generated tables are descriptive; use a participant- and repository-aware mixed-effects analysis of layout, size, and layout-by-size interaction for inferential conclusions. The `Analysis Guide` tab records these definitions and the direction of each difference.
 
 ### Safe collection check
 
-Before recruiting, use a temporary test Sheet and Apps Script deployment, and configure a test backend with its `STUDY_APPS_SCRIPT_URL`. Open `?study=1` to confirm an assignment appears in `Assignments`, then complete a run to confirm one session-start row, 18 answers/timeouts, six ratings, and one session-complete row appear in `Responses`. Check that each answer row includes tab-switch and hidden-time values, including zeros. Practice answers are not recorded. Then configure production with the real Sheet ID and Apps Script URL. This avoids test rows consuming participant numbers in the real study. Do not use the live participant link yourself for testing after recruitment starts.
+Before recruiting, use a temporary test Sheet and Apps Script deployment, and configure a test backend with its `STUDY_APPS_SCRIPT_URL`. Accept the consent form on `?study=1` and confirm that only then an assignment appears in `Assignments`. Complete a run to confirm one session-start row with consent version/time, 18 answers/timeouts, six ratings, and one session-complete row appear in `Responses`. Check that each answer row includes tab-switch and hidden-time values, including zeros. Refresh the analysis summary and confirm the three results tabs populate. Practice answers are not recorded. Then configure production with the real Sheet ID and Apps Script URL. This avoids test rows consuming participant numbers in the real study. Do not use the live participant link yourself for testing after recruitment starts.
 
 ## Configure the frontend
 
@@ -28,12 +41,19 @@ Create `frontend/.env.local` (do not commit it) with:
 ```dotenv
 VITE_STUDY_ENDPOINT=https://script.google.com/macros/s/DEPLOYMENT_ID/exec
 VITE_STUDY_RECORD_ENDPOINT=https://your-api.example/study/record
-VITE_STUDY_CONSENT_URL=
 VITE_STUDY_BACKGROUND_URL=
 VITE_STUDY_COMMENTS_URL=
+VITE_STUDY_RESEARCHER_NAME=
+VITE_STUDY_INSTITUTION=
+VITE_STUDY_CONTACT_EMAIL=
+VITE_STUDY_ELIGIBILITY=
+VITE_STUDY_DATA_RETENTION=
+VITE_STUDY_COMPENSATION=
+VITE_STUDY_ETHICS_INFO=
+VITE_STUDY_CONSENT_FINALIZED=false
 ```
 
-Set `VITE_STUDY_ENDPOINT` to Apps Script for participant allocation and `VITE_STUDY_RECORD_ENDPOINT` to the backend `/study/record` route for answer and rating writes. The backend needs `STUDY_APPS_SCRIPT_URL` and the frontend origin in `ALLOWED_ORIGINS`. In production, set these variables in the relevant hosting dashboards and redeploy both services; a local `.env.local` does not configure hosted builds. The deployed study stays unavailable until both frontend endpoints are present. In local development without them, the page is a preview and does not send records to the Sheet.
+Set `VITE_STUDY_ENDPOINT` to Apps Script for participant allocation and `VITE_STUDY_RECORD_ENDPOINT` to the backend `/study/record` route for answer and rating writes. The backend needs `STUDY_APPS_SCRIPT_URL` and the frontend origin in `ALLOWED_ORIGINS`. In production, set these variables in the relevant hosting dashboards and redeploy both services; a local `.env.local` does not configure hosted builds. The deployed study stays unavailable until both endpoints and all finalized consent details are present. In local development without collection endpoints, the page is a preview and does not send records to the Sheet.
 
 The browser uses a normal CORS-enabled request to the project API. The API forwards the event to Apps Script and returns its acknowledgement, so the page can keep the question in place and offer a retry if the receiver rejects or cannot save the row.
 
