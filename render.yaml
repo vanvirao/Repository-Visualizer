@@ -10,6 +10,9 @@ services:
       # Your deployed frontend URL, e.g. https://your-site.vercel.app
       - key: ALLOWED_ORIGINS
         sync: false
+      # Google Apps Script Web App URL for acknowledged study response writes.
+      - key: STUDY_APPS_SCRIPT_URL
+        sync: false
       # Optional tuning, defaults are fine to start with:
       #   MAX_SOURCE_FILES (5000), CLONE_TIMEOUT (180 seconds),
       #   MAX_CONCURRENT_ANALYSES (1)

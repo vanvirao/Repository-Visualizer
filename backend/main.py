@@ -16,6 +16,9 @@ import subprocess
 import tempfile
 import threading
 import time
+import json
+from urllib.error import HTTPError, URLError
+from urllib.request import Request as UrlRequest, urlopen
 
 
 # --------------------------------------------------
@@ -41,6 +44,7 @@ CLONE_TIMEOUT = int(os.getenv("CLONE_TIMEOUT", "180"))  # seconds
 # on a small server, since each analysis holds the whole repo in memory.
 MAX_CONCURRENT_ANALYSES = int(os.getenv("MAX_CONCURRENT_ANALYSES", "1"))
 _analysis_gate = threading.BoundedSemaphore(MAX_CONCURRENT_ANALYSES)
+STUDY_APPS_SCRIPT_URL = os.getenv("STUDY_APPS_SCRIPT_URL", "").strip()
 
 
 app = FastAPI(title="Repository Analyzer")
@@ -75,6 +79,34 @@ def home():
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok"}
+
+
+@app.post("/study/record")
+def record_study_event(record: dict):
+    """Forward one study event to Apps Script and return its acknowledgement."""
+    if not STUDY_APPS_SCRIPT_URL:
+        raise HTTPException(status_code=503, detail="Study collection is not configured on this server.")
+
+    request = UrlRequest(
+        STUDY_APPS_SCRIPT_URL,
+        data=json.dumps(record).encode("utf-8"),
+        headers={"Content-Type": "text/plain;charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=25) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        raise HTTPException(status_code=502, detail=f"Apps Script returned HTTP {error.code}.") from error
+    except (URLError, TimeoutError) as error:
+        raise HTTPException(status_code=502, detail="Could not reach the Google Sheets receiver.") from error
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise HTTPException(status_code=502, detail="The Google Sheets receiver returned an unreadable response.") from error
+
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        detail = payload.get("error", "The Google Sheets receiver rejected the response.") if isinstance(payload, dict) else "The Google Sheets receiver returned an invalid acknowledgement."
+        raise HTTPException(status_code=502, detail=detail)
+    return payload
 
 
 def convert_analysis_to_dict(analysis):

@@ -10,6 +10,17 @@ import {
   PRACTICE_REPOSITORY,
 } from "./studyDesign";
 import { assignParticipant, studyCollectionConfigured, studyLinks, submitStudyRecord } from "./studyCollector";
+import {
+  clearPendingStudyRecord,
+  clearStudyTaskProgress,
+  loadPendingStudyRecord,
+  loadStudySession,
+  loadStudyTaskProgress,
+  savePendingStudyRecord,
+  saveStudySession,
+  saveStudyTaskProgress,
+  studyProgressStorageAvailable,
+} from "./studySessionStore";
 import "./study.css";
 
 const NO_FILTERS = new Set();
@@ -72,6 +83,7 @@ function FileLocator({ graph, query, onQueryChange, onLocate }) {
 
 function TaskCard({
   question,
+  taskTimerKey,
   taskNumber,
   taskTotal,
   layoutReady,
@@ -80,48 +92,122 @@ function TaskCard({
   onAnswer,
   onContinuePractice,
 }) {
-  const [answer, setAnswer] = useState("");
+  const initialProgress = useRef(loadStudyTaskProgress(taskTimerKey));
+  const mountedAtEpochMs = useRef(Date.now());
+  const [answer, setAnswer] = useState(() => initialProgress.current?.answer || "");
   const [practiceResult, setPracticeResult] = useState(null);
   const startTime = useRef(null);
+  const answerRef = useRef(answer);
+  const progressRef = useRef(null);
+  const lastCheckpointAt = useRef(0);
+  const [returnedFromBackground, setReturnedFromBackground] = useState(false);
   const submitted = useRef(false);
   const submitRef = useRef(null);
   const [secondsLeft, setSecondsLeft] = useState(120);
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
 
   const submit = useCallback(async (timedOut = false) => {
-    if (submitted.current || !layoutReady || (!timedOut && !answer)) return;
+    if (submitted.current || !layoutReady || !startTime.current || (!timedOut && !answer)) return;
     submitted.current = true;
     const elapsedMs = Math.min(120000, Math.round(performance.now() - startTime.current));
+    const metrics = progressRef.current || { tabSwitchCount: 0, hiddenDurationMs: 0, hiddenAtEpochMs: null };
+    const hiddenDurationMs = metrics.hiddenDurationMs + (metrics.hiddenAtEpochMs
+      ? Math.max(0, Date.now() - metrics.hiddenAtEpochMs)
+      : 0);
     const finalAnswer = timedOut ? "" : answer;
+    clearStudyTaskProgress(taskTimerKey);
 
     if (isPractice) {
       setPracticeResult(finalAnswer === question.correctAnswer);
       return;
     }
 
-    await onAnswer({ answer: finalAnswer, elapsedMs, timedOut });
-  }, [answer, isPractice, layoutReady, onAnswer, question.correctAnswer]);
+    await onAnswer({
+      answer: finalAnswer,
+      elapsedMs,
+      timedOut,
+      tabSwitchCount: metrics.tabSwitchCount,
+      hiddenDurationMs,
+    });
+  }, [answer, isPractice, layoutReady, onAnswer, question.correctAnswer, taskTimerKey]);
 
   submitRef.current = submit;
 
   // Start the cap only after the graph layout is settled and the question is
   // visible. Each new task gets a fresh 120-second clock.
   useEffect(() => {
+    if (!layoutReady || savingRef.current) {
+      if (savingRef.current && !startTime.current) submitted.current = true;
+      return undefined;
+    }
     submitted.current = false;
     startTime.current = null;
     setSecondsLeft(120);
     setPracticeResult(null);
-    setAnswer("");
-    if (!layoutReady) return undefined;
 
-    startTime.current = performance.now();
+    const now = mountedAtEpochMs.current;
+    const saved = initialProgress.current;
+    const elapsedBeforeMount = Math.min(120000, Math.max(0,
+      Number(saved?.elapsedMs || 0) + (saved?.savedAtEpochMs ? now - saved.savedAtEpochMs : 0)
+    ));
+    const hiddenDurationMs = Math.max(0, Number(saved?.hiddenDurationMs || 0)) +
+      (saved?.hiddenAtEpochMs ? Math.max(0, now - saved.hiddenAtEpochMs) : 0);
+    progressRef.current = {
+      tabSwitchCount: Math.max(0, Number(saved?.tabSwitchCount || 0)) + (document.visibilityState === "hidden" ? 1 : 0),
+      hiddenDurationMs,
+      hiddenAtEpochMs: document.visibilityState === "hidden" ? Date.now() : null,
+    };
+    answerRef.current = saved?.answer || "";
+    setAnswer(answerRef.current);
+    startTime.current = performance.now() - elapsedBeforeMount;
+    setSecondsLeft(Math.max(0, 120 - elapsedBeforeMount / 1000));
+    lastCheckpointAt.current = 0;
+
+    const saveProgress = () => {
+      if (!startTime.current || submitted.current) return;
+      const metrics = progressRef.current;
+      saveStudyTaskProgress(taskTimerKey, {
+        answer: answerRef.current,
+        elapsedMs: Math.min(120000, Math.round(performance.now() - startTime.current)),
+        savedAtEpochMs: Date.now(),
+        tabSwitchCount: metrics.tabSwitchCount,
+        hiddenDurationMs: metrics.hiddenDurationMs,
+        hiddenAtEpochMs: metrics.hiddenAtEpochMs,
+      });
+    };
+
+    const handleVisibilityChange = () => {
+      const metrics = progressRef.current;
+      if (document.visibilityState === "hidden") {
+        metrics.tabSwitchCount += 1;
+        metrics.hiddenAtEpochMs = Date.now();
+        saveProgress();
+      } else if (metrics.hiddenAtEpochMs) {
+        metrics.hiddenDurationMs += Math.max(0, Date.now() - metrics.hiddenAtEpochMs);
+        metrics.hiddenAtEpochMs = null;
+        setReturnedFromBackground(true);
+        saveProgress();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     const timer = window.setInterval(() => {
       if (!startTime.current || submitted.current) return;
       const remaining = Math.max(0, 120 - (performance.now() - startTime.current) / 1000);
       setSecondsLeft(remaining);
+      if (Date.now() - lastCheckpointAt.current >= 1000) {
+        saveProgress();
+        lastCheckpointAt.current = Date.now();
+      }
       if (remaining <= 0) void submitRef.current?.(true);
     }, 200);
-    return () => window.clearInterval(timer);
-  }, [layoutReady, question.id]);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      saveProgress();
+    };
+  }, [layoutReady, question.id, taskTimerKey]);
 
   const practiceAnswered = practiceResult !== null;
   return (
@@ -141,7 +227,20 @@ function TaskCard({
             className={answer === option.value ? "study-answer selected" : "study-answer"}
             aria-pressed={answer === option.value}
             disabled={!layoutReady || practiceAnswered || saving || submitted.current}
-            onClick={() => setAnswer(option.value)}
+            onClick={() => {
+              answerRef.current = option.value;
+              setAnswer(option.value);
+              if (startTime.current && progressRef.current) {
+                saveStudyTaskProgress(taskTimerKey, {
+                  answer: option.value,
+                  elapsedMs: Math.min(120000, Math.round(performance.now() - startTime.current)),
+                  savedAtEpochMs: Date.now(),
+                  tabSwitchCount: progressRef.current.tabSwitchCount,
+                  hiddenDurationMs: progressRef.current.hiddenDurationMs,
+                  hiddenAtEpochMs: progressRef.current.hiddenAtEpochMs,
+                });
+              }
+            }}
           >
             {option.label}
           </button>
@@ -169,12 +268,13 @@ function TaskCard({
           ? "Practice answers are not recorded. Use the graph and file locator."
           : "Use the graph and file locator. Connections are not highlighted."}
       </p>
+      {returnedFromBackground && <p className="study-task-help" role="status">This tab was inactive during the question. The timer continued.{isPractice ? "" : " The inactive time was recorded."}</p>}
     </section>
   );
 }
 
-function EffortCard({ repositoryName, saving, onSubmit }) {
-  const [rating, setRating] = useState("");
+function EffortCard({ repositoryName, progressKey, saving, onSubmit }) {
+  const [rating, setRating] = useState(() => loadStudyTaskProgress(progressKey)?.rating || "");
   return (
     <section className="study-task-panel" aria-labelledby="study-effort-title">
       <div className="study-task-kicker">After repository tasks</div>
@@ -188,14 +288,17 @@ function EffortCard({ repositoryName, saving, onSubmit }) {
             role="radio"
             aria-checked={rating === value}
             disabled={saving}
-            onClick={() => setRating(value)}
+            onClick={() => {
+              setRating(value);
+              saveStudyTaskProgress(progressKey, { rating: value });
+            }}
           >
             {value}
           </button>
         ))}
       </div>
       <div className="study-effort-anchors"><span>Very low effort</span><span>Very high effort</span></div>
-      <button className="study-primary-button" type="button" disabled={!rating || saving} onClick={() => void onSubmit(Number(rating))}>
+      <button className="study-primary-button" type="button" disabled={!rating || saving} onClick={() => { clearStudyTaskProgress(progressKey); void onSubmit(Number(rating)); }}>
         {saving ? "Saving rating…" : "Continue"}
       </button>
     </section>
@@ -204,6 +307,7 @@ function EffortCard({ repositoryName, saving, onSubmit }) {
 
 export default function StudyApp({ participantValue }) {
   const hasProvidedParticipant = participantValue !== null && participantValue !== undefined;
+  const [progressStorageAvailable] = useState(studyProgressStorageAvailable);
   const manualParticipantNumber = parseParticipantNumber(participantValue);
   const previewMode = import.meta.env.DEV && !studyCollectionConfigured;
   const canRunInThisBuild = studyCollectionConfigured || import.meta.env.DEV;
@@ -220,7 +324,7 @@ export default function StudyApp({ participantValue }) {
   });
 
   useEffect(() => {
-    if (hasProvidedParticipant || previewMode || !studyCollectionConfigured) return undefined;
+    if (hasProvidedParticipant || previewMode || !studyCollectionConfigured || !progressStorageAvailable) return undefined;
     let active = true;
     setParticipantAssignment({ status: "loading" });
     assignParticipant()
@@ -231,7 +335,7 @@ export default function StudyApp({ participantValue }) {
         if (active) setParticipantAssignment({ status: "error", message: error.message });
       });
     return () => { active = false; };
-  }, [allocationAttempt, hasProvidedParticipant, previewMode]);
+  }, [allocationAttempt, hasProvidedParticipant, previewMode, progressStorageAvailable]);
 
   const participantNumber = hasProvidedParticipant
     ? manualParticipantNumber
@@ -241,6 +345,8 @@ export default function StudyApp({ participantValue }) {
   const participantName = participantNumber
     ? `Participant ${String(participantNumber).padStart(3, "0")}`
     : null;
+  const [sessionReadyFor, setSessionReadyFor] = useState(null);
+  const [sessionId, setSessionId] = useState(null);
   const [phase, setPhase] = useState("intro");
   const [consentCompleted, setConsentCompleted] = useState(false);
   const [practiceIndex, setPracticeIndex] = useState(0);
@@ -252,9 +358,49 @@ export default function StudyApp({ participantValue }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [pendingRecord, setPendingRecord] = useState(null);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [timeoutCount, setTimeoutCount] = useState(0);
+  const [tabSwitchCount, setTabSwitchCount] = useState(0);
+  const [hiddenDurationMs, setHiddenDurationMs] = useState(0);
   const afterSaveRef = useRef(null);
-  const sessionId = useRef(createId());
   const localPreviewRecords = useRef([]);
+
+  useEffect(() => {
+    if (!participantNumber) return;
+    const saved = loadStudySession(participantNumber);
+    const pending = loadPendingStudyRecord(participantNumber);
+    const validPhases = ["intro", "practice", "question", "effort", "complete"];
+    setSessionId(typeof saved?.sessionId === "string" ? saved.sessionId : createId());
+    setPhase(validPhases.includes(saved?.phase) ? saved.phase : "intro");
+    setConsentCompleted(Boolean(saved?.consentCompleted));
+    setPracticeIndex(Number.isInteger(saved?.practiceIndex) ? Math.min(1, Math.max(0, saved.practiceIndex)) : 0);
+    setRepositoryIndex(Number.isInteger(saved?.repositoryIndex) ? Math.min(5, Math.max(0, saved.repositoryIndex)) : 0);
+    setQuestionIndex(Number.isInteger(saved?.questionIndex) ? Math.min(2, Math.max(0, saved.questionIndex)) : 0);
+    setTimeoutCount(Math.max(0, Number(saved?.timeoutCount || 0), Number(pending?.timeoutCount || 0)));
+    setTabSwitchCount(Math.max(0, Number(saved?.tabSwitchCount || 0)));
+    setHiddenDurationMs(Math.max(0, Number(saved?.hiddenDurationMs || 0)));
+    setPendingRecord(pending?.record || null);
+    setPendingAction(pending?.action || null);
+    if (pending?.record) {
+      setSaveError("A response was in progress when this page closed. Retry it before continuing.");
+    }
+    setSessionReadyFor(participantNumber);
+  }, [participantNumber]);
+
+  useEffect(() => {
+    if (!participantNumber || sessionReadyFor !== participantNumber || !sessionId) return;
+    saveStudySession(participantNumber, {
+      sessionId,
+      phase,
+      consentCompleted,
+      practiceIndex,
+      repositoryIndex,
+      questionIndex,
+      timeoutCount,
+      tabSwitchCount,
+      hiddenDurationMs,
+    });
+  }, [participantNumber, sessionReadyFor, sessionId, phase, consentCompleted, practiceIndex, repositoryIndex, questionIndex, timeoutCount, tabSwitchCount, hiddenDurationMs]);
   const assignment = useMemo(
     () => participantNumber ? assignRepositories(repositories, participantNumber) : [],
     [participantNumber]
@@ -283,39 +429,68 @@ export default function StudyApp({ participantValue }) {
   const currentQuestion = questions?.[activePractice ? practiceIndex : questionIndex];
   const studyTaskNumber = repositoryIndex * 3 + questionIndex + 1;
   const scoreTotal = repositories.length * 3;
+  const taskTimerKey = currentQuestion && sessionId
+    ? `${participantNumber}:${sessionId}:${activePractice ? "practice" : `repository-${repositoryIndex}`}:${currentQuestion.id}`
+    : null;
+  const effortProgressKey = sessionId ? `${participantNumber}:${sessionId}:effort:${repositoryIndex}` : null;
 
   const continueAfterSaved = useCallback(() => {
     const action = afterSaveRef.current;
     afterSaveRef.current = null;
+    if (participantNumber) clearPendingStudyRecord(participantNumber);
     setPendingRecord(null);
+    setPendingAction(null);
     setSaveError("");
     action?.();
-  }, []);
+  }, [participantNumber]);
 
-  const saveRecord = useCallback(async (record, next) => {
+  const retryPendingStudyRecord = useCallback(async () => {
+    if (!pendingRecord) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await submitStudyRecord(pendingRecord);
+      setSaving(false);
+      continueAfterSaved();
+    } catch (error) {
+      setSaving(false);
+      setSaveError(error.message || "The response still could not be sent. Retry when the connection is available.");
+    }
+  }, [continueAfterSaved, pendingRecord]);
+
+  const saveRecord = useCallback(async (record, next, action) => {
+    const nextTimeoutCount = record.eventType === "answer" && record.timedOut
+      ? timeoutCount + 1
+      : timeoutCount;
+    if (nextTimeoutCount !== timeoutCount) setTimeoutCount(nextTimeoutCount);
     if (previewMode) {
       localPreviewRecords.current.push(record);
       next();
       return;
     }
 
+    if (participantNumber) savePendingStudyRecord(participantNumber, { record, action, timeoutCount: nextTimeoutCount });
+    setPendingRecord(record);
+    setPendingAction(action);
     setSaving(true);
     setSaveError("");
     try {
       await submitStudyRecord(record);
       setSaving(false);
+      if (participantNumber) clearPendingStudyRecord(participantNumber);
+      setPendingRecord(null);
+      setPendingAction(null);
       next();
     } catch {
       setSaving(false);
-      setPendingRecord(record);
       afterSaveRef.current = next;
       setSaveError("We couldn’t send this response. Check the connection and retry before continuing.");
     }
-  }, [previewMode]);
+  }, [participantNumber, previewMode, timeoutCount]);
 
   const baseEvent = useCallback((eventType, details = {}) => ({
     eventId: createId(),
-    sessionId: sessionId.current,
+    sessionId,
     participantNumber,
     participantName,
     assignmentCycle: ((participantNumber - 1) % 24) + 1,
@@ -323,7 +498,20 @@ export default function StudyApp({ participantValue }) {
     studyVersion: "repository-layout-v1",
     createdAt: new Date().toISOString(),
     ...details,
-  }), [participantName, participantNumber]);
+  }), [participantName, participantNumber, sessionId]);
+
+  const finalizeSession = useCallback(async () => {
+    const record = baseEvent("session-complete", {
+      completedQuestions: scoreTotal,
+      completedEffortRatings: repositories.length,
+      timeoutCount,
+      timeoutLimit: 3,
+      highTimeout: timeoutCount > 3,
+      tabSwitchCount,
+      hiddenDurationMs,
+    });
+    await saveRecord(record, () => setPhase("complete"), "complete");
+  }, [baseEvent, hiddenDurationMs, saveRecord, scoreTotal, tabSwitchCount, timeoutCount]);
 
   const advanceScoredQuestion = useCallback(() => {
     setSearchQuery("");
@@ -335,7 +523,33 @@ export default function StudyApp({ participantValue }) {
     }
   }, [questionIndex]);
 
-  const handleScoredAnswer = useCallback(async ({ answer, elapsedMs, timedOut }) => {
+  const advanceAfterEffort = useCallback(() => {
+    setSearchQuery("");
+    setFocusNodeId(null);
+    setLayoutReady(false);
+    if (repositoryIndex < assignment.length - 1) {
+      setQuestionIndex(0);
+      setRepositoryIndex((index) => index + 1);
+      setPhase("question");
+    } else {
+      void finalizeSession();
+    }
+  }, [assignment.length, finalizeSession, repositoryIndex]);
+
+  useEffect(() => {
+    if (sessionReadyFor !== participantNumber || !pendingRecord || !pendingAction || afterSaveRef.current) return;
+    if (pendingAction === "answer") afterSaveRef.current = advanceScoredQuestion;
+    if (pendingAction === "effort") afterSaveRef.current = advanceAfterEffort;
+    if (pendingAction === "complete") afterSaveRef.current = () => setPhase("complete");
+    if (pendingAction === "start") afterSaveRef.current = () => setPhase("practice");
+  }, [sessionReadyFor, participantNumber, pendingRecord, pendingAction, advanceScoredQuestion, advanceAfterEffort]);
+
+  const startStudySession = useCallback(async () => {
+    const record = baseEvent("session-start");
+    await saveRecord(record, () => setPhase("practice"), "start");
+  }, [baseEvent, saveRecord]);
+
+  const handleScoredAnswer = useCallback(async ({ answer, elapsedMs, timedOut, tabSwitchCount: taskTabSwitches, hiddenDurationMs: taskHiddenMs }) => {
     const task = currentQuestion;
     const correct = answer === task.correctAnswer;
     const record = baseEvent("answer", {
@@ -351,8 +565,12 @@ export default function StudyApp({ participantValue }) {
       correct,
       elapsedMs,
       timedOut,
+      tabSwitchCount: taskTabSwitches,
+      hiddenDurationMs: taskHiddenMs,
     });
-    await saveRecord(record, advanceScoredQuestion);
+    setTabSwitchCount((count) => count + taskTabSwitches);
+    setHiddenDurationMs((total) => total + taskHiddenMs);
+    await saveRecord(record, advanceScoredQuestion, "answer");
   }, [activeLayout, activeRepository, advanceScoredQuestion, baseEvent, currentQuestion, repositoryIndex, saveRecord, studyTaskNumber]);
 
   const handleEffort = useCallback(async (rating) => {
@@ -364,19 +582,8 @@ export default function StudyApp({ participantValue }) {
       layout: activeLayout,
       effortRating: rating,
     });
-    await saveRecord(record, () => {
-      setSearchQuery("");
-      setFocusNodeId(null);
-      setLayoutReady(false);
-      if (repositoryIndex < assignment.length - 1) {
-        setQuestionIndex(0);
-        setRepositoryIndex((index) => index + 1);
-        setPhase("question");
-      } else {
-        setPhase("complete");
-      }
-    });
-  }, [activeLayout, activeRepository, assignment.length, baseEvent, repositoryIndex, saveRecord]);
+    await saveRecord(record, advanceAfterEffort, "effort");
+  }, [activeLayout, activeRepository, advanceAfterEffort, baseEvent, saveRecord]);
 
   if (!canRunInThisBuild) {
     return <StudyShell previewMode={false}>
@@ -384,9 +591,21 @@ export default function StudyApp({ participantValue }) {
     </StudyShell>;
   }
 
+  if (!progressStorageAvailable) {
+    return <StudyShell previewMode={previewMode}>
+      <section className="study-gate"><h1>Progress saving is unavailable</h1><p>This browser is blocking local storage, which the study needs to preserve your participant assignment and resume your session. Please use a regular browser window with site storage enabled.</p></section>
+    </StudyShell>;
+  }
+
   if (hasProvidedParticipant && !manualParticipantNumber) {
     return <StudyShell previewMode={previewMode}>
       <section className="study-gate"><h1>Invalid participant number</h1><p>The study link must use a positive whole number after <code>p=</code>.</p></section>
+    </StudyShell>;
+  }
+
+  if (participantNumber && sessionReadyFor !== participantNumber) {
+    return <StudyShell previewMode={previewMode}>
+      <section className="study-gate"><h1>Restoring your study session</h1><p>Loading your saved progress. Please keep this tab open.</p></section>
     </StudyShell>;
   }
 
@@ -417,12 +636,14 @@ export default function StudyApp({ participantValue }) {
         <p className="study-lede">Your study ID: <strong>{participantName}</strong></p>
         <p className="study-lede">This session compares two graph layouts while you answer questions about repository imports.</p>
         {previewMode && <p className="study-preview-notice">Preview mode: responses stay in this browser session and are not sent to a Sheet.</p>}
+        {saveError && <div className="study-save-error" role="alert"><p>{saveError}</p><button className="study-secondary-button" type="button" disabled={saving} onClick={() => void retryPendingStudyRecord()}>{saving ? "Retrying…" : "Retry saving session"}</button></div>}
         <ul className="study-instructions">
           <li>Answer two unscored practice questions, then questions about six repositories.</li>
           <li>Each repository appears once, in either hierarchical top-down or force-directed layout.</li>
           <li>There are three questions per repository. Each question has a 120-second limit.</li>
           <li>After each repository, rate the mental effort on a 1–7 scale.</li>
           <li>Use the filename locator when needed. Hover highlighting and layout changes are disabled.</li>
+          <li>Keep this tab visible while answering. Tab switches are recorded and the 120-second timer continues.</li>
         </ul>
         {previewMode ? (
           <p className="study-form-missing">Local preview only: the consent step is not collected here. Do not use this preview with participants.</p>
@@ -434,8 +655,8 @@ export default function StudyApp({ participantValue }) {
             <label className="study-consent-check"><input type="checkbox" checked={consentCompleted} onChange={(event) => setConsentCompleted(event.target.checked)} />I have completed the separate consent form.</label>
           </>
         )}
-        <button className="study-primary-button" type="button" disabled={!previewMode && !consentCompleted} onClick={() => setPhase("practice")}>
-          {previewMode ? "Start practice preview" : "Start practice"}
+        <button className="study-primary-button" type="button" disabled={(!previewMode && !consentCompleted) || saving || Boolean(pendingRecord)} onClick={() => void startStudySession()}>
+          {saving ? "Starting session…" : previewMode ? "Start practice preview" : "Start practice"}
         </button>
       </section>
     </StudyShell>;
@@ -446,6 +667,8 @@ export default function StudyApp({ participantValue }) {
       <section className="study-intro study-complete">
         <p className="study-eyebrow">Session complete</p>
         <h1>Thank you for taking part.</h1>
+        <p className="study-lede">Your study ID: <strong>{participantName}</strong></p>
+        {timeoutCount > 3 && <p className="study-preview-notice">This session has been marked for data-quality review because more than three questions timed out.</p>}
         <p>{previewMode ? `${localPreviewRecords.current.length} preview records were created locally; none were sent.` : "Your task responses have been sent."}</p>
         {studyLinks.background && <a className="study-form-link" href={studyLinks.background} target="_blank" rel="noreferrer">Complete the background form</a>}
         {studyLinks.comments && <a className="study-form-link" href={studyLinks.comments} target="_blank" rel="noreferrer">Leave comments about the experience</a>}
@@ -488,10 +711,11 @@ export default function StudyApp({ participantValue }) {
         </main>
         <aside className="study-side-panel">
           {activeGraph && layoutReady && phase !== "effort" && <FileLocator graph={activeGraph} query={searchQuery} onQueryChange={setSearchQuery} onLocate={(node) => { setFocusNodeId(node.id); setSearchQuery(""); }} />}
-          {saveError && <div className="study-save-error" role="alert"><p>{saveError}</p><button className="study-secondary-button" type="button" disabled={saving} onClick={async () => { if (!pendingRecord) return; setSaving(true); setSaveError(""); try { await submitStudyRecord(pendingRecord); setSaving(false); continueAfterSaved(); } catch { setSaving(false); setSaveError("The response still could not be sent. Retry when the connection is available."); } }}>{saving ? "Retrying…" : "Retry sending"}</button></div>}
+          {saveError && <div className="study-save-error" role="alert"><p>{saveError}</p><button className="study-secondary-button" type="button" disabled={saving} onClick={() => void retryPendingStudyRecord()}>{saving ? "Retrying…" : "Retry sending"}</button></div>}
           {activePractice && currentQuestion && <TaskCard
-            key={currentQuestion.id}
+            key={taskTimerKey}
             question={currentQuestion}
+            taskTimerKey={taskTimerKey}
             taskNumber={practiceIndex + 1}
             taskTotal={PRACTICE_QUESTIONS.length}
             layoutReady={layoutReady}
@@ -504,16 +728,17 @@ export default function StudyApp({ participantValue }) {
             }}
           />}
           {phase === "question" && currentQuestion && <TaskCard
-            key={currentQuestion.id}
+            key={taskTimerKey}
             question={currentQuestion}
+            taskTimerKey={taskTimerKey}
             taskNumber={studyTaskNumber}
             taskTotal={scoreTotal}
             layoutReady={layoutReady}
-            saving={saving}
+            saving={saving || Boolean(pendingRecord)}
             isPractice={false}
             onAnswer={handleScoredAnswer}
           />}
-          {phase === "effort" && <EffortCard repositoryName={activeRepository.repository.split("/").pop()} saving={saving} onSubmit={handleEffort} />}
+          {phase === "effort" && <EffortCard repositoryName={activeRepository.repository.split("/").pop()} progressKey={effortProgressKey} saving={saving || Boolean(pendingRecord)} onSubmit={handleEffort} />}
           {phase === "practice" && !currentQuestion && <p>Preparing practice…</p>}
           {phase === "question" && !layoutReady && <p className="study-layout-wait" role="status">Preparing the graph. The task timer starts once it is ready.</p>}
           {phase === "question" && !currentQuestion && <p>Preparing task…</p>}

@@ -1,6 +1,7 @@
-const endpoint = import.meta.env.VITE_STUDY_ENDPOINT?.trim() || "";
+const assignmentEndpoint = import.meta.env.VITE_STUDY_ENDPOINT?.trim() || "";
+const recordEndpoint = import.meta.env.VITE_STUDY_RECORD_ENDPOINT?.trim() || "";
 
-export const studyCollectionConfigured = Boolean(endpoint);
+export const studyCollectionConfigured = Boolean(assignmentEndpoint && recordEndpoint);
 
 const ASSIGNMENT_KEY = "repository-visualizer-study-assignment-v1";
 
@@ -20,7 +21,7 @@ function readSavedAssignment() {
 }
 
 export function assignParticipant() {
-  if (!endpoint) return Promise.reject(new Error("Study collection is not configured."));
+  if (!assignmentEndpoint) return Promise.reject(new Error("Participant assignment is not configured."));
 
   const saved = readSavedAssignment();
   if (Number.isSafeInteger(saved?.participantNumber) && saved.participantNumber > 0) {
@@ -71,7 +72,7 @@ export function assignParticipant() {
     );
     script.onerror = () => finish(new Error("Could not reach the study assignment service."));
 
-    const url = new URL(endpoint);
+    const url = new URL(assignmentEndpoint);
     url.searchParams.set("action", "allocate");
     url.searchParams.set("allocationId", allocationId);
     url.searchParams.set("callback", callbackName);
@@ -81,20 +82,18 @@ export function assignParticipant() {
 }
 
 export async function submitStudyRecord(record) {
-  if (!endpoint) return { preview: true };
+  if (!recordEndpoint) throw new Error("The study response receiver is not configured.");
 
-  // A text/plain JSON body is a simple request accepted by Apps Script. The
-  // no-cors response is opaque, so the browser can report delivery but cannot
-  // inspect the script's JSON acknowledgement.
-  await fetch(endpoint, {
+  const response = await fetch(recordEndpoint, {
     method: "POST",
-    mode: "no-cors",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(record),
-    keepalive: true,
   });
-
-  return { preview: false };
+  const acknowledgement = await response.json();
+  if (!response.ok || acknowledgement?.ok !== true) {
+    throw new Error(acknowledgement?.detail || acknowledgement?.error || "The study response was not saved.");
+  }
+  return acknowledgement;
 }
 
 export const studyLinks = {
